@@ -86,6 +86,37 @@ async function signed(bucket: string, paths: string[]) {
   return out;
 }
 
+async function robloxThumbnail(assetId: number): Promise<{ bytes: Buffer; type: string } | null> {
+  const url = `https://thumbnails.roblox.com/v1/assets?assetIds=${assetId}&returnPolicy=PlaceHolder&size=420x420&format=Png&isCircular=false`;
+  for (let i = 0; i < 4; i++) {
+    const res = await fetch(url);
+    if (res.ok) {
+      const json = (await res.json()) as { data?: { state?: string; imageUrl?: string }[] };
+      const t = json.data?.[0];
+      if (t?.state === "Completed" && t.imageUrl) {
+        const img = await fetch(t.imageUrl);
+        if (img.ok) return { bytes: Buffer.from(await img.arrayBuffer()), type: img.headers.get("content-type") ?? "image/png" };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+  return null;
+}
+
+async function savePhoto(code: string, view: string, file: { bytes: Buffer; type: string }) {
+  const db = getAdmin();
+  const ext = file.type.includes("jpeg") || file.type.includes("jpg") ? "jpg" : file.type.includes("webp") ? "webp" : "png";
+  const path = `${code}/${view}-${Date.now()}.${ext}`;
+  const { error } = await db.storage.from("photos").upload(path, file.bytes, { contentType: file.type.startsWith("image/") ? file.type : `image/${ext}` });
+  if (error) throw new ToolError(error.message);
+  const { data: old } = await db.from("asset_photos").select("id,path").eq("code", code).eq("view", view);
+  if (old?.length) {
+    await db.storage.from("photos").remove(old.map((o) => o.path));
+    await db.from("asset_photos").delete().in("id", old.map((o) => o.id));
+  }
+  await db.from("asset_photos").insert({ code, view, path });
+}
+
 // ---------- Tools ----------
 
 export const TOOLS = [
@@ -149,7 +180,7 @@ export const TOOLS = [
   },
   {
     name: "vault_add_photo",
-    description: `Voeg een foto toe aan een asset. Vaste hoeken: ${VIEWS.join(", ")}. Geef image_url (https) of image_base64 (png/jpg, max 4 MB). Een bestaande foto met dezelfde hoek wordt vervangen.`,
+    description: `Voeg een foto toe aan een asset. Vaste hoeken: ${VIEWS.join(", ")}. Geef image_url (https), image_base64 (png/jpg, max 4 MB) of roblox_asset_id (dan wordt de Roblox-thumbnail gebruikt). Een bestaande foto met dezelfde hoek wordt vervangen.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -157,6 +188,7 @@ export const TOOLS = [
         view: { type: "string", enum: [...VIEWS] },
         image_url: { type: "string" },
         image_base64: { type: "string" },
+        roblox_asset_id: { type: "number", description: "Gebruik de thumbnail van dit Roblox-asset" },
       },
       required: ["code", "view"],
     },
@@ -292,7 +324,13 @@ export async function callTool(agent: Agent, name: string, args: Record<string, 
       }
       await db.from("asset_versions").insert({ code, version: 1, note: str(args.note, "note") ?? "Eerste versie", build_script: row.build_script, agent_key: agent.id });
       await log(agent, "asset opgeslagen", code);
-      return { code, version: 1, message: `Opgeslagen als ${code}. Voeg nu foto's toe met vault_add_photo.` };
+      let photo = "geen";
+      if (row.roblox_asset_id) {
+        const thumb = await robloxThumbnail(row.roblox_asset_id).catch(() => null);
+        if (thumb) { await savePhoto(code, "schuin", thumb); photo = "Roblox-thumbnail opgeslagen als 'schuin'"; }
+        else photo = "thumbnail nog niet klaar; probeer later vault_add_photo met roblox_asset_id";
+      }
+      return { code, version: 1, photo, message: `Opgeslagen als ${code}.` };
     }
 
     case "vault_update": {
@@ -326,19 +364,14 @@ export async function callTool(agent: Agent, name: string, args: Record<string, 
       if (!(VIEWS as readonly string[]).includes(view)) throw new ToolError(`Hoek moet een van ${VIEWS.join(", ")} zijn.`);
       const { data: a } = await db.from("assets").select("code").eq("code", code).maybeSingle();
       if (!a) throw new ToolError(`Geen asset met code ${code}.`);
-      const file = await readBinary(args, "image_url", "image_base64");
-      if (!file) throw new ToolError("Geef image_url of image_base64.");
-      if (!file.type.startsWith("image/") && file.type !== "application/octet-stream") throw new ToolError("Dit is geen afbeelding.");
-      const ext = file.type.includes("jpeg") || file.type.includes("jpg") ? "jpg" : file.type.includes("webp") ? "webp" : "png";
-      const path = `${code}/${view}-${Date.now()}.${ext}`;
-      const { error } = await db.storage.from("photos").upload(path, file.bytes, { contentType: file.type.startsWith("image/") ? file.type : `image/${ext}` });
-      if (error) throw new ToolError(error.message);
-      const { data: old } = await db.from("asset_photos").select("id,path").eq("code", code).eq("view", view);
-      if (old?.length) {
-        await db.storage.from("photos").remove(old.map((o) => o.path));
-        await db.from("asset_photos").delete().in("id", old.map((o) => o.id));
+      let file = await readBinary(args, "image_url", "image_base64");
+      if (!file && typeof args.roblox_asset_id === "number") {
+        file = await robloxThumbnail(args.roblox_asset_id);
+        if (!file) throw new ToolError("Roblox heeft de thumbnail nog niet klaar. Probeer het over een minuut opnieuw.");
       }
-      await db.from("asset_photos").insert({ code, view, path });
+      if (!file) throw new ToolError("Geef image_url, image_base64 of roblox_asset_id.");
+      if (!file.type.startsWith("image/") && file.type !== "application/octet-stream") throw new ToolError("Dit is geen afbeelding.");
+      await savePhoto(code, view, file);
       await log(agent, `foto (${view}) toegevoegd`, code);
       return { code, view, message: "Foto opgeslagen." };
     }
