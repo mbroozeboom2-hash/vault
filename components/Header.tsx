@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useAuth } from "./AuthProvider";
+import { ROLE_LABELS } from "@/lib/types";
 
 const LINKS = [
   { href: "/", label: "Assets" },
@@ -11,6 +13,7 @@ const LINKS = [
 
 export default function Header() {
   const path = usePathname();
+  const { session, role, signOut } = useAuth();
   const isOn = (href: string) =>
     href === "/" ? path === "/" || path.startsWith("/asset") : path.startsWith(href);
   return (
@@ -26,6 +29,15 @@ export default function Header() {
           </Link>
         ))}
       </nav>
+      {session && (
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <span className="muted">
+            {session.user.email}
+            {role && <> · {ROLE_LABELS[role]}</>}
+          </span>
+          <button type="button" className="btn small" onClick={signOut}>Uitloggen</button>
+        </div>
+      )}
     </header>
   );
 }

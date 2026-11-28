@@ -4,8 +4,17 @@ Bibliotheek voor Roblox-assets en game-concepten. Jij zoekt en filtert, Claude-a
 
 ## Stand van zaken
 
-- **Fase 1 (nu):** website met bibliotheek, zoeken, filteren, assetpagina's, game-concepten en kopieerbare opdrachten voor Claude. Draait nog op voorbeelddata (`lib/data.ts`).
-- **Fase 2:** Supabase koppelen. Het databaseschema met rechten staat klaar in `supabase/schema.sql`.
+- **Fase 1:** website met bibliotheek, zoeken, filteren, assetpagina's, game-concepten en kopieerbare opdrachten voor Claude.
+- **Fase 2 (nu):** gekoppeld aan Supabase. Inloggen met een e-maillink, alleen genodigden krijgen toegang, rollen en rechten per game.
+
+## Database instellen
+
+Voer in Supabase (SQL Editor) uit, in deze volgorde:
+
+1. `supabase/schema.sql` – tabellen en rechten
+2. `supabase/002_auth.sql` – uitnodigingen, eigenaar en opslagrechten (vul eerst onderaan je eigen e-mailadres in)
+
+Zet in Vercel de omgevingsvariabelen `NEXT_PUBLIC_SUPABASE_URL` en `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 
 ## Online zetten met Vercel
 
