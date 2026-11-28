@@ -154,6 +154,7 @@ export const TOOLS = [
         part_count: { type: "number" },
         status: { type: "string", enum: ["concept", "klaar", "verouderd"] },
         note: { type: "string", description: "Korte notitie voor versie 1" },
+        meshes: { type: "array", items: { type: "object", properties: { name: { type: "string" }, mesh_id: { type: "number" } } }, description: "MeshParts in het model" },
       },
       required: ["name", "type"],
     },
@@ -230,6 +231,34 @@ export const TOOLS = [
       },
       required: ["name"],
     },
+  },
+  {
+    name: "vault_put_many",
+    description: "Sla tot 100 assets in één keer op (zonder foto's; daarna vault_fill_photos). Per item: name, type, game, tags, roblox_asset_id, size_studs, part_count, note, meshes [{name, mesh_id}].",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" }, type: { type: "string", enum: [...TYPES] }, game: { type: "string" },
+              tags: { type: "array", items: { type: "string" } }, roblox_asset_id: { type: "number" },
+              size_studs: { type: "string" }, part_count: { type: "number" }, note: { type: "string" },
+              meshes: { type: "array", items: { type: "object", properties: { name: { type: "string" }, mesh_id: { type: "number" } } } },
+            },
+            required: ["name", "type"],
+          },
+        },
+      },
+      required: ["items"],
+    },
+  },
+  {
+    name: "vault_fill_photos",
+    description: "Haal Roblox-thumbnails op voor assets met een roblox_asset_id maar nog zonder foto. Werkt ongeveer 45 seconden per aanroep; roep opnieuw aan zolang 'remaining' > 0.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "vault_list",
@@ -323,6 +352,11 @@ export async function callTool(agent: Agent, name: string, args: Record<string, 
         if (error.code !== "23505" || attempt === 2) throw new ToolError(error.message);
       }
       await db.from("asset_versions").insert({ code, version: 1, note: str(args.note, "note") ?? "Eerste versie", build_script: row.build_script, agent_key: agent.id });
+      if (Array.isArray(args.meshes) && args.meshes.length) {
+        await db.from("asset_meshes").insert((args.meshes as Record<string, unknown>[]).slice(0, 200).map((m) => ({
+          code, name: String(m.name ?? "Mesh"), mesh_id: typeof m.mesh_id === "number" ? m.mesh_id : null, triangles: null, file_path: null,
+        })));
+      }
       await log(agent, "asset opgeslagen", code);
       let photo = "geen";
       if (row.roblox_asset_id) {
@@ -448,6 +482,77 @@ export async function callTool(agent: Agent, name: string, args: Record<string, 
       const perType: Record<string, number> = {};
       (assets ?? []).forEach((a) => { perType[a.type] = (perType[a.type] ?? 0) + 1; });
       return { games: games ?? [], assets_per_type: perType, total_assets: assets?.length ?? 0, concepts: concepts ?? [] };
+    }
+
+    case "vault_put_many": {
+      needWrite();
+      const items = Array.isArray(args.items) ? (args.items as Record<string, unknown>[]) : [];
+      if (!items.length) throw new ToolError("'items' is leeg.");
+      if (items.length > 100) throw new ToolError("Maximaal 100 items per keer.");
+      const counters: Record<string, number> = {};
+      const out: { name: string; code?: string; error?: string }[] = [];
+      for (const it of items) {
+        try {
+          const name = (str(it.name, "name", true) as string).trim();
+          const type = str(it.type, "type", true) as AssetType;
+          if (!TYPES.includes(type)) throw new ToolError(`Onbekend type '${type}'.`);
+          const prefix = type.toUpperCase();
+          if (counters[prefix] === undefined) {
+            const last = (await nextCode(prefix, "assets")).split("-")[1];
+            counters[prefix] = parseInt(last, 10);
+          }
+          const code = `${prefix}-${String(counters[prefix]++).padStart(4, "0")}`;
+          const row = {
+            code, name, type, version: 1, status: "klaar",
+            game_id: await resolveGame(str(it.game, "game")),
+            tags: Array.isArray(it.tags) ? (it.tags as unknown[]).map(String) : [],
+            roblox_asset_id: typeof it.roblox_asset_id === "number" ? it.roblox_asset_id : null,
+            size_studs: str(it.size_studs, "size_studs") ?? null,
+            part_count: typeof it.part_count === "number" ? it.part_count : null,
+          };
+          const { error } = await db.from("assets").insert(row);
+          if (error) throw new ToolError(error.message);
+          await db.from("asset_versions").insert({ code, version: 1, note: str(it.note, "note") ?? "Eerste versie", agent_key: agent.id });
+          const meshes = Array.isArray(it.meshes) ? (it.meshes as Record<string, unknown>[]) : [];
+          if (meshes.length) {
+            await db.from("asset_meshes").insert(meshes.slice(0, 200).map((m) => ({
+              code, name: String(m.name ?? "Mesh"), mesh_id: typeof m.mesh_id === "number" ? m.mesh_id : null, triangles: null, file_path: null,
+            })));
+          }
+          out.push({ name, code });
+        } catch (e) {
+          out.push({ name: String(it.name ?? "?"), error: (e as Error).message });
+        }
+      }
+      await log(agent, `${out.filter((o) => o.code).length} assets in bulk opgeslagen`, "bulk");
+      return { saved: out.filter((o) => o.code).length, failed: out.filter((o) => o.error).length, results: out };
+    }
+
+    case "vault_fill_photos": {
+      const started = Date.now();
+      const { data: rows } = await db.from("assets").select("code,roblox_asset_id,asset_photos(count)").not("roblox_asset_id", "is", null).neq("status", "verouderd").limit(1000);
+      const todo = ((rows ?? []) as unknown as { code: string; roblox_asset_id: number; asset_photos: { count: number }[] }[])
+        .filter((r) => (r.asset_photos[0]?.count ?? 0) === 0);
+      let done = 0;
+      const pending: string[] = [];
+      for (const r of todo) {
+        if (Date.now() - started > 45000) break;
+        const url = `https://thumbnails.roblox.com/v1/assets?assetIds=${r.roblox_asset_id}&returnPolicy=PlaceHolder&size=420x420&format=Png&isCircular=false`;
+        const res = await fetch(url).catch(() => null);
+        const json = res?.ok ? ((await res.json()) as { data?: { state?: string; imageUrl?: string }[] }) : null;
+        const t = json?.data?.[0];
+        if (t?.state === "Completed" && t.imageUrl) {
+          const img = await fetch(t.imageUrl).catch(() => null);
+          if (img?.ok) {
+            await savePhoto(r.code, "schuin", { bytes: Buffer.from(await img.arrayBuffer()), type: img.headers.get("content-type") ?? "image/png" });
+            done++;
+            continue;
+          }
+        }
+        pending.push(r.code);
+      }
+      const remaining = todo.length - done;
+      return { filled: done, remaining, not_ready_yet: pending.slice(0, 20) };
     }
 
     default:
