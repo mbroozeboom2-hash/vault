@@ -15,6 +15,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ key: st
     const db = getAdmin();
     const { error: tErr } = await db.from("agent_keys").select("id").limit(1);
     result.agent_keys_table = tErr ? `FOUT: ${tErr.message} (draai supabase/003_agents.sql)` : "ok";
+    const { count: members } = await db.from("members").select("user_id", { count: "exact", head: true });
+    const { count: keys } = await db.from("agent_keys").select("id", { count: "exact", head: true });
+    result.secret_key_rights = (members ?? 0) > 0
+      ? "ok (ziet de hele database)"
+      : "FOUT: deze sleutel ziet geen leden. Waarschijnlijk staat de publishable key in SUPABASE_SECRET_KEY in plaats van de secret key (sb_secret_...).";
+    result.keys_in_database = String(keys ?? 0);
+    result.key_length = String(key.length);
     if (!tErr) {
       const hash = createHash("sha256").update(key).digest("hex");
       const { data } = await db.from("agent_keys").select("name,revoked_at").eq("key_hash", hash).maybeSingle();
