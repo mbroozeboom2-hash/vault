@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 import ClaudeTask from "@/components/ClaudeTask";
+import Uploads from "@/components/Uploads";
 import CopyButton from "@/components/CopyButton";
 import { getSupabase } from "@/lib/supabase";
-import { TYPE_LABELS, type AssetRow } from "@/lib/types";
+import { TYPE_LABELS, canEdit, type AssetRow } from "@/lib/types";
 
 type Photo = { view: string; url: string };
 type Mesh = { name: string; mesh_id: number | null; triangles: number | null; url: string | null };
@@ -21,6 +23,8 @@ export default function AssetPage() {
   const [meshes, setMeshes] = useState<Mesh[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
   const [usedIn, setUsedIn] = useState<{ code: string; name: string }[]>([]);
+  const [reload, setReload] = useState(0);
+  const { role } = useAuth();
 
   useEffect(() => {
     const supabase = getSupabase();
@@ -42,7 +46,7 @@ export default function AssetPage() {
       if (photoRows.length) {
         const { data: signed } = await supabase.storage.from("photos").createSignedUrls(photoRows.map((p) => p.path), 3600);
         setPhotos(photoRows.map((p, i) => ({ view: p.view, url: signed?.[i]?.signedUrl ?? "" })).filter((p) => p.url));
-      }
+      } else setPhotos([]);
 
       const meshRows = (me ?? []) as { name: string; mesh_id: number | null; triangles: number | null; file_path: string | null }[];
       const withFiles = meshRows.filter((m) => m.file_path).map((m) => m.file_path as string);
@@ -55,7 +59,7 @@ export default function AssetPage() {
       setVersions((ve ?? []) as Version[]);
       setUsedIn(((co ?? []) as unknown as ConceptLink[]).map((x) => x.concepts).filter((x): x is { code: string; name: string } => !!x));
     })();
-  }, [code]);
+  }, [code, reload]);
 
   if (asset === undefined) return <div className="wrap"><div className="empty" style={{ width: "100%" }}>Laden…</div></div>;
   if (asset === null) {
@@ -131,6 +135,8 @@ export default function AssetPage() {
             <div><CopyButton text={asset.build_script} label="Kopieer bouwscript" /></div>
           </details>
         )}
+
+        {canEdit(role) && <Uploads code={asset.code} onDone={() => setReload((r) => r + 1)} />}
 
         <ClaudeTask code={asset.code} version={asset.version} />
       </section>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import AgentKeys from "@/components/AgentKeys";
 import { useAuth } from "@/components/AuthProvider";
 import { getSupabase } from "@/lib/supabase";
 import { ROLE_LABELS, canManage, type Role } from "@/lib/types";
@@ -154,6 +155,8 @@ export default function MembersPage() {
           </table>
         </div>
       </div>
+
+      {manage && <AgentKeys userId={session?.user.id} />}
 
       <section className="grid">
         {(Object.keys(ROLE_TEXT) as Role[]).map((r) => (
