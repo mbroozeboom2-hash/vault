@@ -7,6 +7,8 @@ import { getSupabase } from "@/lib/supabase";
 import { TYPE_LABELS, type AssetType } from "@/lib/types";
 
 type Item = {
+  set: string | null;
+  status: string;
   code: string;
   name: string;
   type: AssetType;
@@ -25,6 +27,7 @@ export default function Library() {
   const [type, setType] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [onlyMeshes, setOnlyMeshes] = useState(false);
+  const [showOld, setShowOld] = useState(false);
   const [hiddenGames, setHiddenGames] = useState<string[]>([]);
 
   useEffect(() => {
@@ -33,14 +36,14 @@ export default function Library() {
     (async () => {
       const { data, error } = await supabase
         .from("assets")
-        .select("code,name,type,tags,games(name),asset_photos(path,view),asset_meshes(count)")
+        .select("code,name,type,tags,status,games(name),asset_photos(path,view),asset_meshes(count)")
         .order("updated_at", { ascending: false });
       if (error) {
         setError(error.message);
         return;
       }
       type Row = {
-        code: string; name: string; type: AssetType; tags: string[];
+        code: string; name: string; type: AssetType; tags: string[]; status: string;
         games: { name: string } | null;
         asset_photos: { path: string; view: string }[];
         asset_meshes: { count: number }[];
@@ -54,10 +57,12 @@ export default function Library() {
         signed?.forEach((s) => { if (s.path && s.signedUrl) urls[s.path] = s.signedUrl; });
       }
       setItems(rows.map((r, i) => ({
+        set: (r.tags ?? []).find((t) => t.startsWith("set:"))?.slice(4) ?? null,
+        status: r.status,
         code: r.code,
         name: r.name,
         type: r.type,
-        tags: r.tags ?? [],
+        tags: (r.tags ?? []).filter((t) => !t.startsWith("set:")),
         game: r.games?.name ?? "Algemeen",
         photos: r.asset_photos.length,
         meshes: r.asset_meshes[0]?.count ?? 0,
@@ -66,15 +71,23 @@ export default function Library() {
     })();
   }, []);
 
-  const all = items ?? [];
+  const all = (items ?? []).filter((a) => showOld || a.status !== "verouderd");
   const games = useMemo(() => Array.from(new Set(all.map((a) => a.game))), [all]);
   const usedTypes = (Object.keys(TYPE_LABELS) as AssetType[]).filter((t) => all.some((a) => a.type === t));
   const q = query.trim().toLowerCase();
   const shown = all.filter((a) =>
     (type === "all" || a.type === type) &&
-    (!q || `${a.name} ${a.code} ${a.game} ${a.tags.join(" ")}`.toLowerCase().includes(q)) &&
+    (!q || `${a.name} ${a.code} ${a.game} ${a.set ?? ""} ${a.tags.join(" ")}`.toLowerCase().includes(q)) &&
     !hiddenGames.includes(a.game) &&
     (!onlyMeshes || a.meshes > 0));
+
+  const setMap = new Map<string, Item[]>();
+  const loose: Item[] = [];
+  shown.forEach((a) => {
+    if (a.set) setMap.set(a.set, [...(setMap.get(a.set) ?? []), a]);
+    else loose.push(a);
+  });
+  const sets = Array.from(setMap.entries()).sort((x, y) => x[0].localeCompare(y[0], "nl"));
 
   const toggleGame = (g: string) => setHiddenGames((h) => (h.includes(g) ? h.filter((x) => x !== g) : [...h, g]));
 
@@ -107,6 +120,9 @@ export default function Library() {
           <label className="check">
             <input type="checkbox" checked={onlyMeshes} onChange={(e) => setOnlyMeshes(e.target.checked)} /> Alleen met meshes
           </label>
+          <label className="check">
+            <input type="checkbox" checked={showOld} onChange={(e) => setShowOld(e.target.checked)} /> Toon verouderde assets
+          </label>
         </section>
       </aside>
 
@@ -129,13 +145,33 @@ export default function Library() {
           <div className="empty">Niets gevonden. Probeer een andere zoekterm of filter.</div>
         )}
 
+        {sets.map(([setName, members]) => (
+          <section key={setName} className="set-row">
+            <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 16 }}>{setName}</h2>
+              <span className="muted">{members.length} {members.length === 1 ? "onderdeel" : "onderdelen"}</span>
+            </div>
+            <div className="row-scroll">
+              {members.map((a) => <Card key={a.code} a={a} />)}
+            </div>
+          </section>
+        ))}
+
         <div className="grid">
-          {shown.map((a) => (
-            <article key={a.code} className="card">
+          {loose.map((a) => <Card key={a.code} a={a} />)}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function Card({ a }: { a: Item }) {
+  return (
+            <article className="card">
               <Link href={`/asset/${a.code}`} className="thumb" aria-label={a.name}>
                 {a.thumb ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={a.thumb} alt="" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+                  <img src={a.thumb} alt="" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", padding: 6, boxSizing: "border-box" }} />
                 ) : (
                   <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                     <path d="M12 2l9 5v10l-9 5-9-5V7z" /><path d="M12 22V12M21 7l-9 5-9-5" />
@@ -149,7 +185,7 @@ export default function Library() {
               </Link>
               <div className="card-body">
                 <Link href={`/asset/${a.code}`} className="name">{a.name}</Link>
-                <span className="muted">{a.game}</span>
+                <span className="muted">{a.game}{a.status === "verouderd" ? " · verouderd" : ""}</span>
                 <div className="tags">{a.tags.map((t) => <span key={t} className="tag">{t}</span>)}</div>
               </div>
               <div className="card-foot">
@@ -157,9 +193,5 @@ export default function Library() {
                 <CopyButton text={a.code} />
               </div>
             </article>
-          ))}
-        </div>
-      </main>
-    </div>
   );
 }

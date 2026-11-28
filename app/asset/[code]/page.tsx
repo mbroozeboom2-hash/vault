@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import ClaudeTask from "@/components/ClaudeTask";
 import Uploads from "@/components/Uploads";
 import CopyButton from "@/components/CopyButton";
 import { getSupabase } from "@/lib/supabase";
-import { TYPE_LABELS, canEdit, type AssetRow } from "@/lib/types";
+import { TYPE_LABELS, canEdit, canManage, type AssetRow } from "@/lib/types";
 
 type Photo = { view: string; url: string };
 type Mesh = { name: string; mesh_id: number | null; triangles: number | null; url: string | null };
@@ -24,6 +24,8 @@ export default function AssetPage() {
   const [versions, setVersions] = useState<Version[]>([]);
   const [usedIn, setUsedIn] = useState<{ code: string; name: string }[]>([]);
   const [reload, setReload] = useState(0);
+  const [siblings, setSiblings] = useState<{ code: string; name: string; url: string | null }[]>([]);
+  const router = useRouter();
   const { role } = useAuth();
 
   useEffect(() => {
@@ -34,6 +36,19 @@ export default function AssetPage() {
       const { data } = await supabase.from("assets").select("*, games(name)").eq("code", c).maybeSingle();
       setAsset((data as AssetRow | null) ?? null);
       if (!data) return;
+
+      const setTag = ((data as AssetRow).tags ?? []).find((t) => t.startsWith("set:"));
+      if (setTag) {
+        const { data: sib } = await supabase.from("assets").select("code,name,asset_photos(path)").contains("tags", [setTag]).neq("code", c).order("code");
+        const rows = (sib ?? []) as { code: string; name: string; asset_photos: { path: string }[] }[];
+        const paths = rows.map((r) => r.asset_photos[0]?.path).filter((p): p is string => !!p);
+        const urls: Record<string, string> = {};
+        if (paths.length) {
+          const { data: signed } = await supabase.storage.from("photos").createSignedUrls(paths, 3600);
+          signed?.forEach((x) => { if (x.path && x.signedUrl) urls[x.path] = x.signedUrl; });
+        }
+        setSiblings(rows.map((r) => ({ code: r.code, name: r.name, url: r.asset_photos[0] ? urls[r.asset_photos[0].path] ?? null : null })));
+      } else setSiblings([]);
 
       const [{ data: ph }, { data: me }, { data: ve }, { data: co }] = await Promise.all([
         supabase.from("asset_photos").select("view,path").eq("code", c).order("id"),
@@ -156,7 +171,7 @@ export default function AssetPage() {
             {asset.size_studs && (<><dt>Formaat</dt><dd>{asset.size_studs} studs</dd></>)}
             {asset.part_count !== null && (<><dt>Onderdelen</dt><dd>{asset.part_count} parts</dd></>)}
             {asset.roblox_asset_id && (<><dt>Roblox-ID</dt><dd><code>{asset.roblox_asset_id}</code></dd></>)}
-            {asset.tags.length > 0 && (<><dt>Tags</dt><dd>{asset.tags.join(", ")}</dd></>)}
+            {asset.tags.filter((t) => !t.startsWith("set:")).length > 0 && (<><dt>Tags</dt><dd>{asset.tags.filter((t) => !t.startsWith("set:")).join(", ")}</dd></>)}
           </dl>
         </div>
 
@@ -169,6 +184,38 @@ export default function AssetPage() {
                 <span className="muted">{new Date(v.created_at).toLocaleDateString("nl-NL")}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {siblings.length > 0 && (
+          <div className="panel">
+            <h2>Ook in de set &quot;{asset.tags.find((t) => t.startsWith("set:"))?.slice(4)}&quot;</h2>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+              {siblings.map((s) => (
+                <Link key={s.code} href={`/asset/${s.code}`} title={s.name} style={{ display: "flex", flexDirection: "column", gap: 4, color: "var(--ink)", fontSize: 12 }}>
+                  <span style={{ aspectRatio: "1", background: "var(--thumb)", borderRadius: 6, overflow: "hidden", display: "block" }}>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    {s.url && <img src={s.url} alt="" style={{ width: "100%", height: "100%", objectFit: "contain" }} />}
+                  </span>
+                  <code>{s.code}</code>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {canManage(role) && (
+          <div className="panel">
+            <h2>Beheer</h2>
+            <button type="button" className="btn danger" onClick={async () => {
+              if (!window.confirm(`${asset.code} (${asset.name}) definitief verwijderen uit de vault? Het Roblox-model zelf blijft bestaan.`)) return;
+              const supabase = getSupabase()!;
+              const { data: ph } = await supabase.from("asset_photos").select("path").eq("code", asset.code);
+              if (ph?.length) await supabase.storage.from("photos").remove(ph.map((p) => p.path));
+              const { error } = await supabase.from("assets").delete().eq("code", asset.code);
+              if (error) window.alert(`Verwijderen mislukt: ${error.message}`);
+              else router.push("/");
+            }}>Asset verwijderen</button>
           </div>
         )}
 
