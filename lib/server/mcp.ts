@@ -52,11 +52,7 @@ export async function handleMcp(req: Request, key: string | null): Promise<Respo
   } catch {
     return Response.json(fail(null, -32700, "Ongeldige JSON"), { status: 400 });
   }
-  // Sleutel bij het verbinden controleren, zodat een fout adres meteen opvalt
-  const first = Array.isArray(body) ? body[0] : body;
-  if ((first as Rpc)?.method === "initialize" && !(await authenticate(key))) {
-    return Response.json(fail((first as Rpc).id, -32001, "Ongeldige of ingetrokken vault-sleutel."), { status: 401 });
-  }
+  // Geen 401 bij een foute sleutel: Claude zou dan om OAuth vragen. De tools melden het zelf.
   if (Array.isArray(body)) {
     const out = (await Promise.all(body.map((m) => handleOne(m as Rpc, key)))).filter(Boolean);
     return out.length ? Response.json(out) : new Response(null, { status: 202 });
