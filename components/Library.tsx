@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import CopyButton from "./CopyButton";
 import { getSupabase } from "@/lib/supabase";
+import { useAuth } from "./AuthProvider";
+import { canManage } from "@/lib/types";
 import { TYPE_LABELS, type AssetType } from "@/lib/types";
 
 type Item = {
@@ -28,6 +30,8 @@ export default function Library() {
   const [query, setQuery] = useState("");
   const [onlyMeshes, setOnlyMeshes] = useState(false);
   const [showOld, setShowOld] = useState(false);
+  const [reload, setReload] = useState(0);
+  const { role } = useAuth();
   const [hiddenGames, setHiddenGames] = useState<string[]>([]);
 
   useEffect(() => {
@@ -69,7 +73,18 @@ export default function Library() {
         thumb: firstPhotos[i] ? urls[firstPhotos[i] as string] ?? null : null,
       })));
     })();
-  }, []);
+  }, [reload]);
+
+  const oldCodes = (items ?? []).filter((a) => a.status === "verouderd").map((a) => a.code);
+  const deleteOld = async () => {
+    if (!oldCodes.length || !window.confirm(`${oldCodes.length} verouderde assets definitief verwijderen? De Roblox-modellen zelf blijven bestaan.`)) return;
+    const supabase = getSupabase()!;
+    const { data: ph } = await supabase.from("asset_photos").select("path").in("code", oldCodes);
+    if (ph?.length) await supabase.storage.from("photos").remove(ph.map((p) => p.path));
+    const { error } = await supabase.from("assets").delete().in("code", oldCodes);
+    if (error) window.alert(`Verwijderen mislukt: ${error.message}`);
+    setReload((r) => r + 1);
+  };
 
   const all = (items ?? []).filter((a) => showOld || a.status !== "verouderd");
   const games = useMemo(() => Array.from(new Set(all.map((a) => a.game))), [all]);
@@ -121,8 +136,11 @@ export default function Library() {
             <input type="checkbox" checked={onlyMeshes} onChange={(e) => setOnlyMeshes(e.target.checked)} /> Alleen met meshes
           </label>
           <label className="check">
-            <input type="checkbox" checked={showOld} onChange={(e) => setShowOld(e.target.checked)} /> Toon verouderde assets
+            <input type="checkbox" checked={showOld} onChange={(e) => setShowOld(e.target.checked)} /> Toon verouderde assets ({oldCodes.length})
           </label>
+          {canManage(role) && oldCodes.length > 0 && (
+            <button type="button" className="btn small danger" onClick={deleteOld}>Verwijder {oldCodes.length} verouderde</button>
+          )}
         </section>
       </aside>
 

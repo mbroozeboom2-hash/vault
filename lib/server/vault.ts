@@ -354,7 +354,13 @@ export async function callTool(agent: Agent, name: string, args: Record<string, 
       if (!upd?.length) throw new ToolError(`${code} is net door iemand anders bijgewerkt. Haal hem opnieuw op met vault_get en probeer het nog eens.`);
       await db.from("asset_versions").insert({ code, version, note, build_script: (changes.build_script as string | undefined) ?? a.build_script, agent_key: agent.id });
       await log(agent, `nieuwe versie v${version}`, code);
-      return { code, version, message: `${code} bijgewerkt naar v${version}.` };
+      let photo = "ongewijzigd";
+      if (typeof args.roblox_asset_id === "number") {
+        const thumb = await robloxThumbnail(args.roblox_asset_id).catch(() => null);
+        if (thumb) { await savePhoto(code, "schuin", thumb); photo = "nieuwe Roblox-thumbnail opgeslagen"; }
+        else photo = "thumbnail nog niet klaar";
+      }
+      return { code, version, photo, message: `${code} bijgewerkt naar v${version}.` };
     }
 
     case "vault_add_photo": {
