@@ -535,24 +535,36 @@ export async function callTool(agent: Agent, name: string, args: Record<string, 
         .filter((r) => (r.asset_photos[0]?.count ?? 0) === 0);
       let done = 0;
       const pending: string[] = [];
-      for (const r of todo) {
-        if (Date.now() - started > 45000) break;
-        const url = `https://thumbnails.roblox.com/v1/assets?assetIds=${r.roblox_asset_id}&returnPolicy=PlaceHolder&size=420x420&format=Png&isCircular=false`;
-        const res = await fetch(url).catch(() => null);
-        const json = res?.ok ? ((await res.json()) as { data?: { state?: string; imageUrl?: string }[] }) : null;
-        const t = json?.data?.[0];
-        if (t?.state === "Completed" && t.imageUrl) {
+      const problems: string[] = [];
+      for (let k = 0; k < todo.length; k += 50) {
+        if (Date.now() - started > 40000) break;
+        const chunk = todo.slice(k, k + 50);
+        const ids = chunk.map((r) => r.roblox_asset_id).join(",");
+        const url = `https://thumbnails.roblox.com/v1/assets?assetIds=${ids}&returnPolicy=PlaceHolder&size=420x420&format=Png&isCircular=false`;
+        let res: Response | null = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          res = await fetch(url, { headers: { accept: "application/json", "user-agent": "AssetVault/1.0" } }).catch(() => null);
+          if (res?.ok) break;
+          problems.push(`thumbnails ${res ? res.status : "netwerkfout"}`);
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+        if (!res?.ok) { pending.push(...chunk.map((r) => r.code)); continue; }
+        const json = (await res.json()) as { data?: { targetId: number; state?: string; imageUrl?: string }[] };
+        const byId = new Map((json.data ?? []).map((t) => [String(t.targetId), t]));
+        const jobs = chunk.map(async (r) => {
+          const t = byId.get(String(r.roblox_asset_id));
+          if (!(t?.state === "Completed" && t.imageUrl)) { pending.push(r.code); if (t?.state && t.state !== "Pending") problems.push(`${r.code}: ${t.state}`); return; }
           const img = await fetch(t.imageUrl).catch(() => null);
-          if (img?.ok) {
+          if (!img?.ok) { pending.push(r.code); problems.push(`${r.code}: afbeelding ${img ? img.status : "netwerkfout"}`); return; }
+          try {
             await savePhoto(r.code, "schuin", { bytes: Buffer.from(await img.arrayBuffer()), type: img.headers.get("content-type") ?? "image/png" });
             done++;
-            continue;
-          }
-        }
-        pending.push(r.code);
+          } catch (e) { pending.push(r.code); problems.push(`${r.code}: ${(e as Error).message}`); }
+        });
+        for (let j = 0; j < jobs.length; j += 10) await Promise.all(jobs.slice(j, j + 10));
       }
       const remaining = todo.length - done;
-      return { filled: done, remaining, not_ready_yet: pending.slice(0, 20) };
+      return { filled: done, remaining, not_ready_yet: pending.slice(0, 20), problems: [...new Set(problems)].slice(0, 10) };
     }
 
     default:
